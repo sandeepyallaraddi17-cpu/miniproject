@@ -10,7 +10,6 @@ from datetime import datetime
 from google import genai
 import requests
 
-# --- NLTK Setup ---
 for resource in ['punkt', 'punkt_tab', 'stopwords', 'words']:
     try:
         nltk.data.find(resource)
@@ -18,12 +17,10 @@ for resource in ['punkt', 'punkt_tab', 'stopwords', 'words']:
         nltk.download(resource)
 
 
-# --- Database Connection ---
 def get_connection():
     return mysql.connector.connect(host="localhost", user="root", password="", database="ai_reviews_db")
 
 
-# --- Streamlit Page Config & Styling ---
 st.set_page_config(page_title="Amazon AI Review Partner", layout="wide", page_icon="🛒")
 
 st.markdown("""
@@ -50,7 +47,6 @@ TARGET_LANGUAGE_NAME = "English"
 PLACEHOLDER_KEY = "PASTE_YOUR_GEMINI_API_KEY_HERE"
 
 
-# --- Gemini API Functions ---
 
 def get_gemini_client(api_key):
     if api_key == PLACEHOLDER_KEY:
@@ -113,7 +109,6 @@ def generate_reviews_with_gemini(client, prompt):
         return f"❌ Generation Error: {e}"
 
 
-# --- Preprocessing Function ---
 
 def preprocess(text):
     text = str(text).lower()
@@ -123,7 +118,6 @@ def preprocess(text):
     return " ".join(tokens)
 
 
-# --- Sidebar ---
 api_key_input = st.sidebar.text_input("Gemini API Key", value=PLACEHOLDER_KEY, type="password")
 api_key = api_key_input.strip()
 
@@ -131,7 +125,6 @@ uploaded_file = st.sidebar.file_uploader("Upload CSV with reviews and product ID
 manual_product_name = st.sidebar.text_input("Manual Product Name (optional)")
 manual_product_id = st.sidebar.text_input("Manual Product ID (optional)")
 
-# --- Output Translation Selector ---
 st.sidebar.markdown("---")
 TRANSLATION_LANGUAGES = {
     "English": "English",
@@ -158,7 +151,6 @@ gemini_client = get_gemini_client(api_key)
 
 col1, col2 = st.columns([1, 1])
 
-# --- Left Column: CSV Upload and Translation (Backend) ---
 with col1:
     st.subheader("Upload & Process Reviews")
 
@@ -175,17 +167,15 @@ with col1:
 
         if st.button(f"Process CSV Reviews (Translate to {TARGET_LANGUAGE_NAME})"):
             if not check_key(api_key) or not gemini_client:
-                pass
+                st.stop()  # CORRECTED: Use st.stop() instead of return
             else:
                 with st.spinner(f"Translating reviews to {TARGET_LANGUAGE_NAME} in the backend..."):
 
                     df_csv['review_to_process'] = df_csv[review_col].astype(str)
 
-                    # 1. Detect Language
                     df_csv['detected_lang'] = df_csv['review_to_process'].apply(
                         lambda x: detect_language_with_gemini(gemini_client, x))
 
-                    # 2. Translate only non-English reviews and replace content
                     for index, row in df_csv.iterrows():
                         if row['detected_lang'] != TARGET_LANGUAGE_CODE and row['detected_lang'] != 'unknown':
                             translated_text = translate_review_with_gemini(
@@ -193,10 +183,8 @@ with col1:
                                 row['review_to_process'],
                                 TARGET_LANGUAGE_NAME
                             )
-                            # Overwrite the original review text with the translated text for downstream consistency
                             df_csv.loc[index, review_col] = translated_text
 
-                        # Apply preprocessing
                         df_csv.loc[index, 'cleaned_review'] = preprocess(df_csv.loc[index, review_col])
 
                     st.success(
@@ -211,7 +199,6 @@ with col1:
         df_csv = None
         chosen_product_id = None
 
-# --- Right Column: Generate Reviews ---
 with col2:
     st.subheader("Generate Reviews")
     product_name_field = manual_product_name.strip()
@@ -221,17 +208,29 @@ with col2:
         product_name_field = st.text_input("Product Name", value=product_name_field)
 
     if st.button("Generate & Save Reviews", key="generate"):
-        if not product_name_field:
-            st.warning("Enter a product name or provide one in the sidebar.")
+
+
+        product_name_field_lower = product_name_field.strip().lower()
+        words = product_name_field.strip().split()
+
+        if not product_name_field_lower:
+            st.warning("❌ Error: The Product Name field cannot be empty. Please enter a specific brand and product.")
             st.stop()
 
-        # --- NEW SPECIFICITY CHECK IMPLEMENTATION ---
-        # Checks if the product name has more than one word (e.g., 'Washing Machine' is okay, 'Washing' is not)
-        if len(product_name_field.strip().split()) < 2:
-            st.error(
-                "🚨 Please enter a *specific* product name including the *Brand Name* (e.g., 'Samsung 8kg Front Load Washing Machine') to generate focused reviews.")
+        if len(words) < 2:
+            st.warning(
+                "❌ Error: Please enter a specific product name that includes a brand AND a model/descriptor (e.g., 'IQOO Neo 7 Pro').")
             st.stop()
-        # --- END NEW CHECK ---
+
+        # 3. Check for overly generic terms or common product types (even if multi-word, like 'Samsung Phone')
+        generic_product_types = ["machine", "laptop", "phone", "product", "tablet", "tv", "monitor", "watch", "camera",
+                                 "a machine", "sandeep"]
+
+        if product_name_field_lower in generic_product_types or any(
+                term in product_name_field_lower.split() for term in generic_product_types):
+            st.warning(
+                f"❌ Error: The input is too generic. Please specify a brand AND a specific model number (e.g., 'IQOO Neo 7 Pro').")
+            st.stop()
 
         else:
             pid_to_use = chosen_product_id if chosen_product_id else (
@@ -239,9 +238,14 @@ with col2:
             if not pid_to_use:
                 st.warning("Provide or select a Product ID.")
             elif not check_key(api_key) or not gemini_client:
-                pass
+                st.stop()
             else:
-                prompt = f'Produce exactly three distinct realistic customer reviews for the product named "{product_name_field}". Each review should be 2-3 sentences, natural human tone, include pros and cons where appropriate. Output only the reviews labeled exactly as:\nReview 1: "..." \nReview 2: "..." \nReview 3: "..." \nDo not add any extra text.'
+
+                prompt = f"""
+                Produce exactly three distinct realistic customer reviews for the product named "{product_name_field}". 
+                Crucially, ensure each review mentions the brand and is highly specific to a named product, not a generic item. Each review should be 2-3 sentences, natural human tone, include pros and cons where appropriate. 
+                Output only the reviews labeled exactly as:\nReview 1: "..." \nReview 2: "..." \nReview 3: "..." \nDo not add any extra text.
+                """
 
                 with st.spinner("Generating reviews..."):
                     generated = generate_reviews_with_gemini(gemini_client, prompt)
@@ -257,7 +261,6 @@ with col2:
                     st.markdown("<div class='card'><b>Generated Reviews</b></div>", unsafe_allow_html=True)
                     for i, rev in enumerate(reviews_found[:3], start=1):
 
-                        # Apply display translation
                         display_rev = rev
                         if selected_target_lang != "English" and gemini_client:
                             display_rev = translate_display_text(gemini_client, rev, selected_target_lang)
@@ -283,7 +286,6 @@ with col2:
                     except Exception as e:
                         st.error(f"Database error: {e}")
 
-# --- Search Stored Reviews ---
 st.markdown("---")
 st.subheader("Search Stored Reviews")
 
@@ -326,7 +328,6 @@ if st.button("Search", key="search_btn"):
         if not df_res.empty:
             for _, row in df_res.iterrows():
 
-                # Apply display translation
                 review_text = row['ai_reviews']
                 if selected_target_lang != "English" and gemini_client:
                     review_text = translate_display_text(gemini_client, review_text, selected_target_lang)
@@ -338,7 +339,6 @@ if st.button("Search", key="search_btn"):
             st.info("No reviews found for your search term.")
     except Exception as e:
         st.error(f"Error fetching reviews: {e}")
-
 st.markdown("""
 <hr style="border:1px solid #eee;">
 <p style='text-align:center; font-size:13px; color:gray;'>Powered by <b>Amazon Services</b> | Built with Streamlit, Gemini API & MySQL</p>
